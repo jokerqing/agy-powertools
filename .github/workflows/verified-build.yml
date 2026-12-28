@@ -1,0 +1,74 @@
+name: Verified Clean Build (agy-powertools)
+
+on:
+  workflow_dispatch:
+    inputs:
+      pin_update_repo:
+        description: 'Lock in-app update source to this repository'
+        required: false
+        default: true
+        type: boolean
+  push:
+    branches: [verified-build]
+
+permissions:
+  contents: read
+
+jobs:
+  build-verified:
+    name: Clean Rebuild & Package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout audited commit
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22.14
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.14.0'
+          cache: 'npm'
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Remove prebuilt vendor bundles and rebuild from source
+        run: |
+          rm -f lib/calendar-vendor.js lib/office-preview-vendor.js
+          npm run build:calendar
+          npm run build:office
+          test -s lib/calendar-vendor.js
+          test -s lib/office-preview-vendor.js
+
+      - name: Run full unit test suite
+        run: npm test
+
+      - name: Lock in-app update source to self-owned repo
+        if: ${{ github.event_name != 'workflow_dispatch' || (inputs.pin_update_repo != false && inputs.pin_update_repo != 'false') }}
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const p = JSON.parse(fs.readFileSync("project.json", "utf8"));
+            p.githubUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}`;
+            fs.writeFileSync("project.json", JSON.stringify(p, null, 2) + "\n");
+            console.log("Locked project.json:", p);
+          '
+
+      - name: Build verified release archives (.zip + .bundle.gz + .sha256)
+        run: |
+          node scripts/build-release.mjs dist
+          (cd dist && sha256sum agy-powertools-* > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+          {
+            echo "### Verified Build SHA-256 Checksums"
+            echo '```'
+            cat dist/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload verified build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: agy-powertools-verified-build
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
